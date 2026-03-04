@@ -1,26 +1,29 @@
-from idlelib.window import add_windows_to_menu
 from os import getenv
 import asyncio
 from aiogram import Bot, Dispatcher
 from dotenv import load_dotenv
-from handlers.routes import router, notifier
+from handlers.routes import router  # Ваш імпорт роутера
+from aiogram.fsm.storage.memory import MemoryStorage
 
 load_dotenv()
-TOKEN =getenv("BOT_TOKEN")
-
-dp =  Dispatcher()
-
-dp.include_router(router)
+TOKEN = getenv("BOT_TOKEN")
 
 
 async def main():
     bot = Bot(token=TOKEN)
-    asyncio.create_task(notifier(bot))
 
+    # Створюємо диспетчер
+    dp = Dispatcher(storage=MemoryStorage())
 
-    print ("Start")
+    # ОБОВ'ЯЗКОВО: реєструємо ваш роутер
+    dp.include_router(router)
+
+    print("Бот запущений...")
     await dp.start_polling(bot)
 
-if __name__ == '__main__':
-    asyncio.run(main())
 
+if __name__ == '__main__':
+    try:
+        asyncio.run(main())
+    except KeyboardInterrupt:
+        print("Бот вимкнений")
