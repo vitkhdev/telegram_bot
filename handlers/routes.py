@@ -1,6 +1,10 @@
 import asyncio
 from pydoc import describe
 import aiohttp
+
+from aiogram.utils.keyboard import InlineKeyboardBuilder
+from aiogram.types import InlineKeyboardButton
+
 from datetime import datetime
 from aiogram import Router, F
 from aiogram.filters import Command, CommandStart,or_f
@@ -28,7 +32,7 @@ main_keyboard = ReplyKeyboardMarkup(
             KeyboardButton(text="📦 Мої замовлення"),
         ],
         [
-            KeyboardButton(text="📝 Мої замітки"),
+            KeyboardButton(text="📝 Додати замітки"),
             KeyboardButton(text="📭 Ваші замітки")
 
         ]
@@ -70,6 +74,7 @@ async def init_db():
         await db.execute("""
                          CREATE TABLE IF NOT EXISTS users (
                                                               id INTEGER PRIMARY KEY,
+                                                              user_id TEXT,
                                                               full_name TEXT,
                                                               tel TEXT,
                                                               date TEXT,
@@ -79,41 +84,44 @@ async def init_db():
                          )
                            
                          """)
-        await db.execute("""CREATE TABLE IF NOT EXISTS notes( id INTEGER PRIMARY KEY, text TEXT)
+        await db.execute("""CREATE TABLE IF NOT EXISTS notes( id INTEGER PRIMARY KEY, text TEXT,  user_id TEXT)
                          """)
         await db.commit()
 
 
 
 #/Data writing function in the database
-async def add_user(full_name, tel, description):
+async def add_user(user_id, full_name, tel, description):
     now = datetime.now()
     year = now.year
     month = now.month
     day = now.day
     date = f"{year}-{month}-{day}"
     async with aiosqlite.connect(DB_NAME) as db:
-        await db.execute("INSERT INTO users (full_name, tel, date, description ) VALUES (?,?,?,?)",
-                         (full_name, tel, date, description) )
+        await db.execute("INSERT INTO users (user_id, full_name, tel, date, description ) VALUES (?,?,?,?,?)",
+                         (user_id, full_name, tel, date, description) )
         await db.commit()
 
 
 
 
-async def add_note(note: str):
+async def add_note(note: str, user_id):
     async with aiosqlite.connect(DB_NAME) as db:
         await db.execute(
-            "INSERT INTO notes(text) VALUES(?)",
-            (note,)
+            "INSERT INTO notes(text, user_id) VALUES(?,?)",
+            (note,user_id)
         )
         await db.commit()
 
 
-async def get_user():
+async def view_note(user_id):
     async with aiosqlite.connect(DB_NAME) as db:
-        cursor = await db.execute("SELECT id, full_name, tel, date, description FROM users WHERE state = 0")
-        result  = await  cursor.fetchall()
+        cursor = await db.execute(f"SELECT id, text FROM notes WHERE user_id = {user_id}")
+        result = await  cursor.fetchall()
         return result
+
+
+
 #-----
 # async def close_order_db(order_id):
 #     async with aiosqlite.connect(DB_NAME) as db:
@@ -128,9 +136,18 @@ async def close_order_db(order_id, close_description):
         )
         await db.commit()
 
+async def get_user(user_id):
+    async with aiosqlite.connect(DB_NAME) as db:
+        cursor = await db.execute(f"SELECT id, full_name, tel, date, description FROM users WHERE state = 0 AND user_id = {user_id}")
+        result  = await  cursor.fetchall()
+        return result
 
-
-
+async def delete_note_by_id(note_id: int):
+    # Убедитесь, что db определена внутри функции или передается
+    async with aiosqlite.connect(DB_NAME) as db:
+        # Параметр (note_id,) — это кортеж. Запятая обязательна!
+        await db.execute("DELETE FROM notes WHERE id = ?", (int(note_id),))
+        await db.commit()
 
 
 @router.message(Command('reg'))
@@ -147,6 +164,7 @@ async def add(message: Message, state: FSMContext):
     await init_db()
     await message.answer(f"Давай додамо нове замовлення:\n\nВведи імя:")
     await state.set_state(Form.full_name)
+    await state.update_data(user_id=message.from_user.id)
 
 
 @router.message(Form.full_name, F.text)
@@ -171,8 +189,9 @@ async def procces_description(message: Message, state: FSMContext):
     full_name= data["full_name"]
     tel = data["tel"]
     description = data["description"]
+    user_id = data["user_id"]
 
-    await add_user(full_name, tel, description)
+    await add_user(user_id, full_name, tel, description)
     await message.answer(f"Готово!!!'\n, {full_name},\n\n {tel},\n {description}")
     await state.clear()
     await message.answer(
@@ -187,7 +206,7 @@ async def procces_description(message: Message, state: FSMContext):
 
 @router.message(or_f(Command('order'), F.text == "📦 Мої замовлення"))
 async def order(message: Message):
-    users = await get_user()
+    users = await get_user(message.from_user.id)
 
     if not users:
         await message.answer("Не має закритих відкритих замовлень ")
@@ -247,24 +266,62 @@ async def procces_close_description(message: Message, state: FSMContext):
     )
 
 
-@router.message(or_f(Command('add_notes'), F.text == "📝 Мої замітки"))
+@router.message(or_f(Command('add_notes'), F.text == "📝 Додати замітки"))
 async def add_notes(message: Message, state: FSMContext):
     await message.answer(f"Давай додамо нову замітку:\n")
+    # await state.update_data(user_id=message.from_user.id)
     await state.set_state(FormNotes.notes)
 
 @router.message(FormNotes.notes)
 async def save_notes(message: Message, state: FSMContext):
-    note = message.text
 
     await init_db()
-    print(note)
-    await add_note(message.text)
+    await add_note(message.text, message.from_user.id)
     await message.answer("✅ Замітку збережено")
     await state.clear()
     await message.answer(
         "Меню:",
         reply_markup=main_keyboard
     )
+
+
+@router.message(or_f(Command('view_note'), F.text == "📭 Ваші замітки"))
+async def view_notes(message: Message):
+    notes = await view_note(message.from_user.id)
+
+    if not notes:
+        await message.answer("У вас немає заміток.")
+        return
+
+    builder = InlineKeyboardBuilder()
+
+    for note in notes:
+        # note[0] - это id, note[1] - это текст замітки
+        note_id = note[0]
+        note_text = note[1]
+
+        builder.row(InlineKeyboardButton(
+            text=f"🗑 {note_text}",
+            callback_data=f"delete_note_{note_id}"
+        ))
+
+    await message.answer(
+        "Натисніть на замітку, щоб видалити її:",
+        reply_markup=builder.as_markup()
+    )
+
+@router.callback_query(F.data.startswith("delete_note_"))
+async def process_delete_note(callback: CallbackQuery):
+    # Извлекаем ID и сразу конвертируем в int
+    try:
+        note_id = int(callback.data.replace("delete_note_", ""))
+        await delete_note_by_id(note_id)
+        await callback.answer("Замітку видалено")
+        await callback.message.delete()
+        await view_notes(callback.message)
+    except Exception as e:
+        print(f"Помилка при видаленні: {e}")
+        await callback.answer("Помилка при видаленні", show_alert=True)
 
 
 
